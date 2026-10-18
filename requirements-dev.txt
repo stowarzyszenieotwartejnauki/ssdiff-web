@@ -1,0 +1,6 @@
+# Test dependencies. ssdiff (with plskit and glmm) is installed separately; see README.md.
+pytest
+pytest-timeout
+python-calamine
+openpyxl  # writes the workbook the runner test reads
+playwright==1.61.0

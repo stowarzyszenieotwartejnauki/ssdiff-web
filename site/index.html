@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SSD — Supervised Semantic Differential</title>
+<script>
+  // Theme before the first paint, so the page does not flash in the wrong colours (js/appearance.js owns these keys).
+  (function () {
+    var theme = null, size = null;
+    try { theme = localStorage.getItem("ssd-theme"); size = localStorage.getItem("ssd-font-size"); } catch (e) {}
+    if (!theme) theme = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "midnight" : "crisp";
+    document.documentElement.dataset.appTheme = theme;
+    document.documentElement.dataset.fontSize = size || "15";
+  })();
+</script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tabulator-tables@6.6.1/dist/css/tabulator.min.css">
+<link rel="stylesheet" href="css/themes.css">
+<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/main.css">
+<link rel="stylesheet" href="css/lexicon.css">
+<link rel="stylesheet" href="css/analysis.css">
+<link rel="stylesheet" href="css/wait.css">
+<link rel="stylesheet" href="css/results.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<div id="app">
+  <header id="main-toolbar" class="ribbon"></header>
+  <nav id="tab-strip" class="tab-strip" role="tablist" aria-label="Tabs"></nav>
+  <div id="tab-area" class="tab-area">
+    <header id="tab-toolbar" class="ribbon"></header>
+    <div id="error-bar" class="error-bar" role="alert" hidden><span class="msg"></span><button type="button" class="icon-btn" aria-label="Dismiss">✕</button></div>
+    <main id="sheet" class="sheet"></main>
+  </div>
+  <footer id="status" class="status"></footer>
+</div>
+</body>
+</html>
