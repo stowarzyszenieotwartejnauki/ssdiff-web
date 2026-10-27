@@ -2,25 +2,25 @@
 // has its own (createSheet); a hidden one stays built and laid out.
 //
 // Row objects are built once per table; marks (empty texts, rows with no
-// tokens) live in Sets that the row formatter reads, so a new text column or
-// Tokenize only swaps the column definitions, which re-runs the formatter.
+// tokens, per text column) live in Sets that the row formatter reads, so a
+// text column added or removed, or Tokenize, only swaps the column
+// definitions, which re-runs the formatter.
 
 import { TabulatorFull as Tabulator } from "https://cdn.jsdelivr.net/npm/tabulator-tables@6.6.1/dist/js/tabulator_esm.min.mjs";
 import { h } from "./ui.js";
 import { showError } from "./tabs.js";
 
-const TOKENS_FIELD = "_tok";
 // Column j's cells live under "c<j>": header names can hold dots, which Tabulator reads as nested fields.
 const field = (j) => `c${j}`;
+// The tokens column shown after a tokenized text column.
+const tokensField = (textField) => `_tok_${textField}`;
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-// Draws data tab `t` (its table, textColumn, emptyRows, tokens, problemOnly) into `el`.
-export function createSheet(el, t, { onUseAsText }) {
+// Draws data tab `t` (its table, texts, problemOnly) into `el`.
+export function createSheet(el, t, { onAddText }) {
   // What the columns and the row formatter currently show; changed only together with the columns.
-  let textField = null;
-  let tokens = null;          // runner.tokenize() result shown in the tokens column, or null
-  let empty = new Set();
-  let noTokens = new Set();
+  // marks: text column's field -> {empty, tokens (runner.tokenize() result or null), noTokens}.
+  let marks = new Map();
   let problems = new Set();
 
   const holder = h("div", { class: "sheet-table" });
@@ -66,15 +66,16 @@ export function createSheet(el, t, { onUseAsText }) {
 
   async function loadTable() {
     if (!t.table) {
-      textField = null;
-      tokens = null;
+      marks = new Map();
+      problems = new Set();
       table.setColumns([]);
       await table.clearData();
       return;
     }
-    const data = t.table.rows.map((cells, n) => {
+    const { cells, n_rows: nRows } = t.table;
+    const data = Array.from({ length: nRows }, (_, n) => {
       const row = { _n: n };
-      for (let j = 0; j < cells.length; j++) row[field(j)] = cells[j];
+      for (let j = 0; j < cells.length; j++) row[field(j)] = cells[j][n];
       return row;
     });
     readMarks();
@@ -91,12 +92,13 @@ export function createSheet(el, t, { onUseAsText }) {
   }
 
   function readMarks() {
-    const index = t.textColumn === null ? -1 : t.table.columns.indexOf(t.textColumn);
-    textField = index < 0 ? null : field(index);
-    tokens = textField ? t.tokens : null;
-    empty = new Set(textField ? t.emptyRows : []);
-    noTokens = new Set(tokens ? tokens.no_tokens : []);
-    problems = new Set([...empty, ...noTokens]);
+    marks = new Map();
+    for (const x of t.texts) {
+      const j = t.table.columns.indexOf(x.column);
+      if (j < 0) continue;
+      marks.set(field(j), { empty: new Set(x.emptyRows), tokens: x.tokens, noTokens: new Set(x.tokens?.no_tokens ?? []) });
+    }
+    problems = new Set([...marks.values()].flatMap((m) => [...m.empty, ...m.noTokens]));
   }
 
   function applyFilter() {
@@ -107,8 +109,10 @@ export function createSheet(el, t, { onUseAsText }) {
   function formatRow(row) {
     const n = row.getData()._n;
     row.getElement().classList.toggle("problem", problems.has(n));
-    if (textField) markCell(row, textField, empty.has(n));
-    if (tokens) markCell(row, TOKENS_FIELD, noTokens.has(n));
+    for (const [textField, m] of marks) {
+      markCell(row, textField, m.empty.has(n));
+      if (m.tokens) markCell(row, tokensField(textField), m.noTokens.has(n));
+    }
   }
 
   function markCell(row, columnField, bad) {
@@ -117,20 +121,21 @@ export function createSheet(el, t, { onUseAsText }) {
   }
 
   function columnDefs() {
-    const { columns, numeric, rows } = t.table;
+    const { columns, numeric, n_rows: nRows } = t.table;
     const defs = [{
       title: "",
       field: "_n",
       frozen: true,
       resizable: false,
       // Wide enough for the last row's number at the largest font size.
-      width: 20 + 10 * String(rows.length).length,
+      width: 20 + 10 * String(nRows).length,
       hozAlign: "right",
       cssClass: "rownum",
       formatter: (cell) => cell.getValue() + 1,
     }];
     columns.forEach((name, j) => {
-      const isText = field(j) === textField;
+      const m = marks.get(field(j));
+      const isText = !!m;
       const def = {
         title: name,
         field: field(j),
@@ -143,34 +148,34 @@ export function createSheet(el, t, { onUseAsText }) {
       };
       if (isText) {
         def.cssClass = "text-col";
-        def.tooltip = (e, cell) => (empty.has(cell.getRow().getData()._n) ? "Empty text" : "");
+        def.tooltip = (e, cell) => (m.empty.has(cell.getRow().getData()._n) ? "Empty text" : "");
       } else {
-        def.headerMenu = [{ label: "Use as text column", action: () => onUseAsText(name) }];
+        def.headerMenu = [{ label: "Add as text column", action: () => onAddText(name) }];
       }
       defs.push(def);
-      if (isText && tokens) defs.push(tokensDef());
+      if (isText && m.tokens) defs.push(tokensDef(field(j), m));
     });
     return defs;
   }
 
-  function tokensDef() {
-    const counts = tokens.tokens;
+  function tokensDef(textField, m) {
+    const counts = m.tokens.tokens;
     const n = (row) => counts[row.getData()._n];
     return {
       title: "tokens",
-      field: TOKENS_FIELD,
+      field: tokensField(textField),
       cssClass: "tok-col",
       hozAlign: "right",
       formatter: (cell) => n(cell.getRow()),
       sorter: (a, b, aRow, bRow) => n(aRow) - n(bRow),
-      tooltip: (e, cell) => (noTokens.has(cell.getRow().getData()._n) ? "No tokens" : ""),
+      tooltip: (e, cell) => (m.noTokens.has(cell.getRow().getData()._n) ? "No tokens" : ""),
     };
   }
 
   return {
     // A new t.table (or none).
     showTable: () => schedule("table"),
-    // A new text column, empty rows or tokens.
+    // A text column added or removed, or its tokens.
     refreshMarks: () => schedule("marks"),
     // t.problemOnly changed.
     refreshFilter: () => enqueue(async () => { if (t.table) applyFilter(); }),

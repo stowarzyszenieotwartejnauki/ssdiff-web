@@ -61,6 +61,7 @@ dialog.dlg.analysis-dlg { max-width: min(1000px, calc(100vw - 32px)); }
 .an-ctl { min-width: 0; position: relative; }
 .an-split { grid-column: 1 / -1; border-top: 1px solid var(--border-subtle); }
 .an-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.an-concepts { display: flex; flex-direction: column; gap: 6px; }
 .an-hint { margin: 4px 0 0; font-size: var(--font-size-sm); color: var(--text-muted); }
 .an-select { min-width: 180px; max-width: 100%; }
 
@@ -232,7 +233,7 @@ dialog.dlg.analysis-dlg { max-width: min(1000px, calc(100vw - 32px)); }
 
 /* ---- Footer: a run error on its own line above the buttons ---- */
 
-.analysis-dlg .dlg-footer { flex-wrap: wrap; }
+.analysis-dlg .dlg-footer, .contrast-dlg .dlg-footer { flex-wrap: wrap; }
 .an-error {
   flex-basis: 100%;
   padding: 6px 10px;

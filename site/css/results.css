@@ -13,3 +13,8 @@
 .results-title { font-weight: 600; }
 .results-how { font-size: var(--font-size-sm); color: var(--text-secondary); }
 .results-frame { display: block; width: 100%; height: 100%; border: 0; background: var(--bg-base); }
+
+/* The Contrast dialog: two gradients, one under the other. */
+.contrast-form { display: grid; gap: 10px; min-width: min(420px, 80vw); }
+.contrast-form label { display: grid; gap: 4px; }
+.contrast-dlg .an-error { margin-top: 10px; }

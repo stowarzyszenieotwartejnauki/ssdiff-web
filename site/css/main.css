@@ -41,6 +41,31 @@
 .ribbon select { max-width: 240px; }
 .data-bar { display: flex; flex-wrap: wrap; flex: 1; }
 
+/* The Text group: one chip per text column; the picked one is the one the Concept group shows. */
+.text-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.text-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 2px 1px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+}
+.text-chip.on { border-color: var(--accent); background: var(--accent-muted); }
+.text-chip-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 4px 2px 8px;
+  font: inherit;
+  color: var(--text-primary);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.text-chip-name small { color: var(--text-muted); }
+
 /* ---- Tab strip (js/tabs.js): a data tab and its results form one group ---- */
 
 .tab-strip {

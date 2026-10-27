@@ -1,7 +1,7 @@
 // The lexicon dialog: chosen words and suggestions on the left, coverage on the right.
 
 import { Cancelled } from "./python.js";
-import { setConcept } from "./state.js";
+import { setConcept, textOf } from "./state.js";
 import { h, fmtInt, count, fmtNum, fmtMedian, segmented, openModal } from "./ui.js";
 
 const DRAG_TYPE = "application/x-ssd-word";
@@ -17,9 +17,9 @@ export function closeLexicon() {
   current?.close();
 }
 
-// The lexicon of data tab t, in t's worker.
-export function openLexicon(t) {
-  const call = (name, args) => t.python.call(name, args);
+// The lexicon of text entry x of data tab t, in t's worker. Every call here takes x's column first.
+export function openLexicon(t, x) {
+  const call = (name, args) => t.python.call(name, [x.column, ...args]);
   return new Promise((resolve) => {
     let mode = "near";       // "near" | "ranked"
     let column = null;       // the outcome column picked on the right, only used in this dialog
@@ -89,7 +89,7 @@ export function openLexicon(t) {
     });
 
     function updateHead() {
-      const n = t.lexicon.length;
+      const n = x.lexicon.length;
       headWords.textContent = n === 0 ? "" :
         `${count(n, "word")} · in ${docsAny === null ? "…" : count(docsAny, "text")}`;
     }
@@ -97,7 +97,7 @@ export function openLexicon(t) {
     // info: [{word, in_pack, texts}] for the current words, or null while it is fetched.
     function renderChips(info) {
       const byWord = new Map((info ?? []).map((r) => [r.word, r]));
-      chips.replaceChildren(...t.lexicon.map((word) => {
+      chips.replaceChildren(...x.lexicon.map((word) => {
         const r = byWord.get(word);
         const miss = r && !r.in_pack;
         return h("span", { class: miss ? "lex-chip miss" : "lex-chip", title: miss ? "Not in the wordpack: it can never match" : null },
@@ -156,7 +156,7 @@ export function openLexicon(t) {
 
     function renderSuggestions(rows) {
       suggestRows = rows;
-      const chosen = new Set(t.lexicon);
+      const chosen = new Set(x.lexicon);
       const shown = rows.filter((r) => !chosen.has(r.word));
       sugList.replaceChildren(...(shown.length
         ? shown.map(suggestionRow)
@@ -175,7 +175,7 @@ export function openLexicon(t) {
 
     function refreshSuggestions() {
       if (mode === "near") {
-        if (t.lexicon.length === 0) return sugMessage("Add a word to see words near it.");
+        if (x.lexicon.length === 0) return sugMessage("Add a word to see words near it.");
         sugSeq(infoPromise.then((info) => {
           const seeds = info.filter((r) => r.in_pack).map((r) => r.word);
           return seeds.length ? call("suggest_near", [seeds]) : null;
@@ -211,7 +211,7 @@ export function openLexicon(t) {
       },
     }, h("option", { value: "" }, "Pick a column…"),
     ...t.table.columns
-      .filter((c) => c !== t.textColumn)
+      .filter((c) => !textOf(t, c))
       .map((c) => h("option", { value: c }, c)));
     const binNote = h("small");
     const covBottom = h("div", { class: "lex-cov-bottom" });
@@ -267,7 +267,7 @@ export function openLexicon(t) {
     }
 
     function refreshCoverage() {
-      if (t.lexicon.length === 0) {
+      if (x.lexicon.length === 0) {
         docsAny = null;
         binNote.textContent = "";
         covSeq(Promise.resolve(), () => {
@@ -276,14 +276,14 @@ export function openLexicon(t) {
         });
         return;
       }
-      covSeq(call("coverage", [[...t.lexicon], column]), renderCoverage);
+      covSeq(call("coverage", [[...x.lexicon], column]), renderCoverage);
     }
 
     // ---- Changes to the word list ----
     const chipsSeq = latest(chips);
 
     function wordsChanged(words) {
-      setConcept(t, { lexicon: words });
+      setConcept(t, x, { lexicon: words });
       errorLine.hidden = true;
       docsAny = null;
       renderChips(null);
@@ -292,7 +292,7 @@ export function openLexicon(t) {
     }
 
     function refreshAll() {
-      const words = [...t.lexicon];
+      const words = [...x.lexicon];
       infoPromise = words.length ? call("word_info", [words]) : Promise.resolve([]);
       infoPromise.catch(() => {});
       chipsSeq(infoPromise, renderChips);
@@ -302,12 +302,12 @@ export function openLexicon(t) {
 
     // Tokens are exact, so a word is kept as typed (no trimming or lower-casing).
     function addWord(word) {
-      if (t.lexicon.includes(word)) return;
-      wordsChanged([...t.lexicon, word]);
+      if (x.lexicon.includes(word)) return;
+      wordsChanged([...x.lexicon, word]);
     }
 
     function removeWord(word) {
-      wordsChanged(t.lexicon.filter((w) => w !== word));
+      wordsChanged(x.lexicon.filter((w) => w !== word));
     }
 
     // ---- The dialog ----
@@ -317,7 +317,7 @@ export function openLexicon(t) {
         h("div", { class: "lex-col lex-left" }, chosenPane, sugPane),
         right));
     const modal = openModal({
-      title: "Lexicon",
+      title: `Lexicon · ${x.column}`,
       className: "lex-dlg",
       body,
       footer: [

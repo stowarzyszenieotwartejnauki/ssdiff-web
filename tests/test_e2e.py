@@ -1,4 +1,5 @@
 """The whole app in a headless browser: load a CSV, download and open a pack, tokenize, run each analysis;
+a second text column, a regression on both texts with an interaction, and a contrast of two of its gradients;
 then a second data tab with its own worker, a run in it while the first tab is used, and closing the first.
 
 The wordpack host is replaced by the fixture pack (48 words), served
@@ -53,7 +54,7 @@ def data_file(tmp_path_factory):
     path = tmp_path_factory.mktemp("data") / "survey.csv"
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["response", "y", "y2", "group", "age"])
+        w.writerow(["response", "y", "y2", "group", "age", "note"])
         for i in range(240):
             words = list(rng.choice(WORDS, size=rng.integers(4, 10)))
             dogs = sum(word.startswith("dog") for word in words)
@@ -64,12 +65,16 @@ def data_file(tmp_path_factory):
                 f"{y + rng.normal(0, 1):.3f}",
                 ["north", "south", "east"][i % 3],
                 str(20 + i % 40),
+                " ".join(rng.choice(WORDS, size=rng.integers(2, 4))),
             ])
     return path
 
 
 def _route_host(context):
+    """Serves the fixture pack; the first download gets one wrong byte, so the size and SHA-256 check must retry.
+    Returns the list of pack requests."""
     body = PACK.read_bytes()
+    pack_requests = []
     index = {
         "index_version": 1,
         "packs": {"en-glove2024-dolma": {"language": "en", "description": "fixture", "license": "PDDL-1.0", "versions": {
@@ -83,15 +88,24 @@ def _route_host(context):
         if route.request.url.endswith("/index.json"):
             route.fulfill(body=json.dumps(index), content_type="application/json", headers=headers)
         elif route.request.url.endswith("/en-glove2024-dolma-1.wordpack"):
-            route.fulfill(body=body, content_type="application/octet-stream", headers=headers)
+            pack_requests.append(route.request.url)
+            # Same size, last byte flipped: only the SHA-256 can tell.
+            served = body if len(pack_requests) > 1 else body[:-1] + bytes([body[-1] ^ 1])
+            route.fulfill(body=served, content_type="application/octet-stream", headers=headers)
         else:
             route.fulfill(status=404, headers=headers)
 
     context.route(f"{HOST}/**", handle)
+    return pack_requests
 
 
 def _group(page, n):
     return page.locator("#tab-strip .tab-group").nth(n)
+
+
+def _outcome(dialog):
+    """The outcome dropdown (PLS, Regression, Groups); the Text dropdown is the other select."""
+    return dialog.locator("select.an-select:not(.an-text)").first
 
 
 def _start_run(page, kind, setup):
@@ -122,7 +136,7 @@ def test_app(browser_name, site_url, data_file):
     with playwright.sync_playwright() as p:
         browser = getattr(p, browser_name).launch()
         context = browser.new_context()
-        _route_host(context)
+        pack_requests = _route_host(context)
         page = context.new_page()
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -139,12 +153,14 @@ def test_app(browser_name, site_url, data_file):
         language.select_option("en")
         page.get_by_role("button", name="Keep in browser data").click()
 
-        page.get_by_role("button", name="Tokenize").click()
+        page.get_by_role("button", name="Tokenize response").click()
         playwright.expect(page.locator("#status")).to_contain_text("median", timeout=SLOW)
+        # The corrupted first download was rejected and fetched again.
+        assert len(pack_requests) == 2
 
         # Full text, PLS
         page.locator("#tab-toolbar").get_by_role("radio", name="Full text").click()
-        html = _run(page, "pls", lambda d: d.locator("select.an-select").first.select_option("y"), "PLS #1")
+        html = _run(page, "pls", lambda d: _outcome(d).select_option("y"), "PLS #1")
         assert '"kind": "pls"' in html
 
         # The toolbar's Export menu saves what the report writes; the report hides its own button.
@@ -172,13 +188,13 @@ def test_app(browser_name, site_url, data_file):
         lexicon.get_by_role("button", name="Done").click()
 
         def regression(d):
-            d.locator("select.an-select").first.select_option("y")
+            _outcome(d).select_option("y")
             d.locator("input.an-formula-text").fill("age")
 
         html = _run(page, "regression", regression, "Regression #2")
         assert '"kind": "pca_ols"' in html
 
-        html = _run(page, "groups", lambda d: d.locator("select.an-select").first.select_option("group"), "Groups #3")
+        html = _run(page, "groups", lambda d: _outcome(d).select_option("group"), "Groups #3")
         assert '"kind": "groups"' in html
 
         def multipls(d):
@@ -190,6 +206,36 @@ def test_app(browser_name, site_url, data_file):
         status = page.locator("#status")
         playwright.expect(status).to_contain_text("lexicon: 2 words")
 
+        # A second text column, in full text, and a regression on both texts with an interaction.
+        page.get_by_role("button", name="Add text column ▾").click()
+        page.get_by_role("menuitem", name="note").click()
+        page.get_by_role("button", name="Tokenize note").click()
+        playwright.expect(status).to_contain_text("note: 0 empty texts · 0 rows with no tokens", timeout=SLOW)
+        page.locator("#tab-toolbar").get_by_role("radio", name="Full text").click()
+
+        def two_texts(d):
+            _outcome(d).select_option("y")
+            d.locator("input.an-formula-text").fill("group*ssd(response) + ssd(note)")
+            playwright.expect(d.locator(".an-concepts .an-inline")).to_have_count(2)
+
+        html = _run(page, "regression", two_texts, "Regression #5")
+        assert '"key": "groupnorth:ssd(response)"' in html
+        assert '"key": "ssd(note)"' in html
+
+        # A contrast of two gradients of that run opens in a tab of its own.
+        _group(page, 0).locator(".tab.result .tab-name:text-is('Regression #5')").click()
+        page.get_by_role("button", name="Contrast with…").click()
+        contrast = page.locator("dialog.dlg[open]")
+        contrast.locator("select").nth(1).select_option(label="Regression #5 · ssd(note)")
+        contrast.get_by_role("button", name="Run", exact=True).click()
+        playwright.expect(contrast).to_have_count(0, timeout=SLOW)
+        playwright.expect(_group(page, 0).locator(".tab.result.on .tab-name")).to_have_text("Contrast #6")
+        frame = page.locator("#sheet .pane:not(.off) iframe")
+        assert '"kind": "contrast"' in frame.get_attribute("srcdoc")
+        _group(page, 0).locator(".tab.data .tab-main").click()
+        page.locator("#tab-toolbar .text-chip-name", has_text="response").click()
+        playwright.expect(status).to_contain_text("lexicon: 2 words")
+
         # A second data tab: the same file again, in its own worker, with the language picked in the first.
         page.locator("#main-toolbar input[type=file]").set_input_files(str(data_file))
         second = _group(page, 1).locator(".tab.data")
@@ -197,14 +243,14 @@ def test_app(browser_name, site_url, data_file):
         playwright.expect(status).to_contain_text("240 rows", timeout=SLOW)
         assert len(workers) == 2
         playwright.expect(language).to_have_value("en")
-        page.get_by_role("button", name="Tokenize").click()
+        page.get_by_role("button", name="Tokenize response").click()
         playwright.expect(status).to_contain_text("median", timeout=SLOW)
 
         # A run in the second tab; meanwhile the first tab is usable and as it was left.
         page.locator("#tab-toolbar").get_by_role("radio", name="Full text").click()
 
         def long_pls(d):
-            d.locator("select.an-select").first.select_option("y")
+            _outcome(d).select_option("y")
             d.get_by_role("button", name="More settings").click()
             d.locator(".an-set-lab:text-is('Random splits for the test') + .an-set-ctl input").fill("2000")
 
@@ -233,7 +279,7 @@ def test_app(browser_name, site_url, data_file):
         page.on("dialog", answer)
         with workers[0].expect_event("close"):
             _group(page, 0).locator(".tab.data .tab-x").click()
-        assert questions == ["Close survey.csv and its 4 results?"]
+        assert questions == ["Close survey.csv and its 6 results?"]
         playwright.expect(page.locator("#tab-strip .tab-group")).to_have_count(1)
         playwright.expect(page.locator("#tab-strip .tab-name")).to_have_text(["survey.csv (2)", "PLS #1"])
 

@@ -40,13 +40,24 @@ export function emit(event, detail) {
   for (const fn of listeners.get(event) ?? []) fn(detail);
 }
 
-// The concept as the runner takes it.
-export function concept(t) {
-  return { full_doc: t.fullDoc, lexicon: [...t.lexicon] };
+// One text column of data tab t (an entry of t.texts, made by addText in main.js); by default the
+// one the toolbar's Concept group shows.
+export function textOf(t, column = t.textColumn) {
+  return t.texts.find((x) => x.column === column) ?? null;
 }
 
-export function setConcept(t, { fullDoc = t.fullDoc, lexicon = t.lexicon } = {}) {
-  t.fullDoc = fullDoc;
-  t.lexicon = [...lexicon];
+// The concept of text entry x as the runner takes it.
+export function concept(x) {
+  return { full_doc: x.fullDoc, lexicon: [...x.lexicon] };
+}
+
+// Every text column's concept, keyed by column, as runner.row_plan() and runner.run() take them.
+export function concepts(t) {
+  return Object.fromEntries(t.texts.map((x) => [x.column, concept(x)]));
+}
+
+export function setConcept(t, x, { fullDoc = x.fullDoc, lexicon = x.lexicon } = {}) {
+  x.fullDoc = fullDoc;
+  x.lexicon = [...lexicon];
   emit("concept", t);
 }

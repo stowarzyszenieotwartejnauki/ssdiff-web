@@ -1,8 +1,9 @@
-// The analysis dialog: the type of analysis, its outcome and covariates, the
-// rows it will use, the less common settings (More settings), and the run.
+// The analysis dialog: the type of analysis, its texts, outcome and covariates
+// (a Regression formula with ssd(...) text terms), the rows it will use, the
+// less common settings (More settings), and the run.
 // The dialog closes when Run starts; the run goes on under its data tab's pop-up.
 
-import { app, on, concept, setConcept, isOpen, isActive } from "./state.js";
+import { app, on, concept, concepts, setConcept, textOf, isOpen, isActive } from "./state.js";
 import { Cancelled } from "./python.js";
 import { h, fmtInt, count, segmented, openModal, setEnabled } from "./ui.js";
 import { showError } from "./tabs.js";
@@ -81,6 +82,8 @@ const usesFormula = (kind) => kind === "regression" || kind === "pls";
 function initialChoices(d) {
   return {
     kind: "regression",
+    // The text column of the types with one text; Regression takes its texts from the formula.
+    text: { pls: "", multipls: "", groups: "" },
     outcome: { regression: "", pls: "", groups: "" },
     ticked: [],
     formula: { regression: "", pls: "" },
@@ -214,12 +217,23 @@ function runOptions(a, d) {
   return options;
 }
 
+// The terms a text term is joined to by * or :, e.g. sex in sex*ssd(text): the text gradient differs by them.
+function moderators(formula) {
+  const names = new Set();
+  for (const m of formula.matchAll(/(\w+)\s*[*:]\s*ssd\(/g)) names.add(m[1]);
+  for (const m of formula.matchAll(/ssd\([^()]*\)\s*[*:]\s*(\w+)/g)) names.add(m[1]);
+  names.delete("ssd");
+  return [...names];
+}
+
 function fitSentence(kind, o, formula, nOutcomes) {
-  const covariates = formula !== "";
+  const covariates = /\w/.test(formula.replace(/ssd\([^()]*\)/g, ""));
   const rotating = o.ssd_gradients >= 2 && o.rotate ? `, then rotating ${fmtInt(o.ssd_gradients)} gradients` : "";
   if (kind === "regression") {
     const model = `the ${FAMILY_NAME[o.family]} model`;
-    const tail = covariates ? " with your covariates" : "";
+    const mods = moderators(formula);
+    const tail = (covariates ? " with your covariates" : "")
+      + (mods.length ? `, the text gradient differing by ${mods.join(" and ")}` : "");
     return o.fixed_k === null
       ? `Trying ${fmtInt(o.k_min)} to ${fmtInt(o.k_max)} PCA components to find the best number, then fitting ${model}${tail}.`
       : `Fitting ${model} on ${fmtInt(o.fixed_k)} PCA components${tail}.`;
@@ -242,13 +256,15 @@ function fitSentence(kind, o, formula, nOutcomes) {
   return `Comparing every pair of groups with ${count(o.n_perm, "permutation")}${corrected ? `, ${corrected}` : ""}.`;
 }
 
-function runSteps(t, kind, options, formula, nOutcomes) {
+// xs: the text entries the run uses.
+function runSteps(xs, kind, options, formula, nOutcomes) {
+  const full = xs.filter((x) => x.fullDoc).length;
   return [
     {
       title: "Building document vectors",
-      sentence: t.fullDoc
-        ? "Averaging the word vectors of each text into one vector."
-        : "Averaging the word vectors around each lexicon word into one vector per text.",
+      sentence: full === xs.length ? "Averaging the word vectors of each text into one vector."
+        : full === 0 ? "Averaging the word vectors around each lexicon word into one vector per text."
+          : "Averaging the word vectors of each text, or around each lexicon word, into one vector per text.",
     },
     { title: "Fitting and testing", sentence: fitSentence(kind, options, formula, nOutcomes) },
     { title: "Preparing results", sentence: "Picking the key words, word clusters and example passages for the results page." },
@@ -268,14 +284,14 @@ function notNumbersNote(info) {
   return `${count(info.not_numbers, "cell")} ${info.not_numbers === 1 ? "is not a number" : "are not numbers"}`;
 }
 
-// "PLS · outcome y · text response · a lexicon of 2 words · ~ age"
-function howLine(t, kind, outcomes, formula) {
+// "PLS · outcome y · text response (a lexicon of 2 words) · ~ age"
+function howLine(xs, kind, outcomes, formula) {
   const label = kind === "groups" ? "groups from" : outcomes.length > 1 ? "outcomes" : "outcome";
+  const texts = xs.map((x) => `${x.column} (${x.fullDoc ? "full text" : `a lexicon of ${count(x.lexicon.length, "word")}`})`);
   const parts = [
     TYPE_NAME[kind],
     `${label} ${outcomes.join(", ")}`,
-    `text ${t.textColumn}`,
-    t.fullDoc ? "full text" : `a lexicon of ${count(t.lexicon.length, "word")}`,
+    `${xs.length > 1 ? "texts" : "text"} ${texts.join(", ")}`,
   ];
   if (formula) parts.push(`~ ${formula}`);
   return parts.join(" · ");
@@ -286,9 +302,9 @@ function howLine(t, kind, outcomes, formula) {
 export async function openAnalysis(t, { error = null } = {}) {
   if (dialogOpen) return;
   dialogOpen = true;
-  let d, cols;
+  let d, cols, textCols;
   try {
-    [d, cols] = await Promise.all([getDefaults(t), t.python.call("columns")]);
+    [d, cols, textCols] = await Promise.all([getDefaults(t), t.python.call("columns"), t.python.call("texts")]);
   } catch (e) {
     dialogOpen = false;
     reportError(t, e);
@@ -307,6 +323,10 @@ export async function openAnalysis(t, { error = null } = {}) {
   }
   a.ticked = a.ticked.filter((n) => names.has(n));
   const colByName = new Map(cols.map((c) => [c.name, c]));
+  const tokenized = textCols.filter((x) => x.tokenized);
+  for (const kind of Object.keys(a.text)) {
+    if (!tokenized.some((x) => x.name === a.text[kind])) a.text[kind] = tokenized[0]?.name ?? "";
+  }
 
   const infoCache = new Map();
   const outcomeInfo = (name) => {
@@ -321,6 +341,7 @@ export async function openAnalysis(t, { error = null } = {}) {
 
   let seq = 0;               // recounts; a response from an older one is ignored
   let groupsRes = null;      // groups() for the current Groups column and split
+  let planRes = null;        // row_plan() for the current choices, null while it is counted
   let lexiconOpen = false;
   let formulaTimer = null;
   let menu = null;
@@ -339,30 +360,44 @@ export async function openAnalysis(t, { error = null } = {}) {
   const tabs = TYPES.map(([key, name, line]) =>
     h("button", {
       class: "an-type", type: "button", role: "tab", dataset: { key },
-      onclick: () => { if (a.kind !== key) { a.kind = key; groupsRes = null; render(); } },
+      onclick: () => { if (a.kind !== key) { a.kind = key; groupsRes = planRes = null; render(); } },
     }, h("b", {}, name), h("span", {}, line)));
   const tabsEl = h("div", { class: "an-types", role: "tablist" }, tabs);
 
-  // ── Concept row: the tab toolbar's own state ──
-  const conceptSeg = segmented([["full", "Full text"], ["lexicon", "Lexicon"]],
-    t.fullDoc ? "full" : "lexicon", (v) => setConcept(t, { fullDoc: v === "full" }));
-  const wordsEl = h("span", { class: "muted" });
-  const editBtn = h("button", { class: "btn small", type: "button", onclick: editLexicon }, "Edit…");
-  const conceptCtl = h("div", { class: "an-ctl an-inline" }, conceptSeg, wordsEl, editBtn);
+  // ── Concept rows: the concepts of the texts the analysis uses, the tab's own state ──
+  const conceptCtl = h("div", { class: "an-ctl an-concepts" });
 
-  function showConcept() {
-    conceptSeg.set(t.fullDoc ? "full" : "lexicon");
-    wordsEl.hidden = editBtn.hidden = t.fullDoc;
-    const lex = t.lexicon;
-    wordsEl.textContent = lex.length
-      ? `${count(lex.length, "word")}: ${lex.slice(0, 4).join(", ")}${lex.length > 4 ? ", …" : ""}`
-      : count(0, "word");
+  // The text entries the analysis uses: the Text dropdown's, or Regression's formula's (from the last row plan).
+  function usedTexts() {
+    const names = a.kind === "regression" ? (planRes?.texts ?? []).map((r) => r.column) : [a.text[a.kind]];
+    return names.map((name) => textOf(t, name)).filter(Boolean);
   }
 
-  async function editLexicon() {
+  function conceptLine(x, named) {
+    const seg = segmented([["full", "Full text"], ["lexicon", "Lexicon"]], x.fullDoc ? "full" : "lexicon",
+      (v) => setConcept(t, x, { fullDoc: v === "full" }));
+    const lex = x.lexicon;
+    const words = lex.length
+      ? `${count(lex.length, "word")}: ${lex.slice(0, 4).join(", ")}${lex.length > 4 ? ", …" : ""}`
+      : count(0, "word");
+    return h("div", { class: "an-inline" },
+      named ? h("b", {}, x.column) : null,
+      seg,
+      x.fullDoc ? null : h("span", { class: "muted" }, words),
+      x.fullDoc ? null : h("button", { class: "btn small", type: "button", onclick: () => editLexicon(x) }, "Edit…"));
+  }
+
+  function showConcept() {
+    const xs = usedTexts();
+    conceptCtl.replaceChildren(...(xs.length
+      ? xs.map((x) => conceptLine(x, xs.length > 1))
+      : [h("span", { class: "muted" }, a.kind === "regression" ? "No text in the formula yet." : "Tokenize a text column first.")]));
+  }
+
+  async function editLexicon(x) {
     lexiconOpen = true;
     try {
-      await openLexiconDialog(t);
+      await openLexiconDialog(t, x);
     } finally {
       lexiconOpen = false;
     }
@@ -402,6 +437,20 @@ export async function openAnalysis(t, { error = null } = {}) {
     const input = h("input", { type: "number", class: "an-num", step: "any", value, ...extra });
     input.addEventListener("input", () => onInput(input.value));
     return input;
+  }
+
+  function textCtl(kind) {
+    const select = h("select", { class: "an-select an-text" },
+      tokenized.length ? null : h("option", { value: "" }, "—"),
+      tokenized.map((x) => h("option", { value: x.name }, x.name)));
+    select.value = a.text[kind];
+    select.addEventListener("change", () => {
+      a.text[kind] = select.value;
+      groupsRes = planRes = null;
+      showConcept();
+      recount();
+    });
+    return h("div", { class: "an-ctl" }, select);
   }
 
   function singleOutcome(kind) {
@@ -477,6 +526,10 @@ export async function openAnalysis(t, { error = null } = {}) {
     const tools = h("div", { class: "an-tools" });
     const ctl = h("div", { class: "an-ctl" },
       h("div", { class: "an-formula" }, h("span", { class: "an-tilde" }, "~"), input), tools);
+    if (kind === "regression") {
+      ctl.append(h("p", { class: "an-hint" },
+        "A text goes in as ssd(<column>). With group*ssd(<column>) its gradient differs by group."));
+    }
     const colBtn = h("button", { class: "btn small", type: "button" }, "+ Column ▾");
     colBtn.addEventListener("click", async () => {
       if (menu?.anchor === colBtn) return closeMenu();
@@ -487,7 +540,12 @@ export async function openAnalysis(t, { error = null } = {}) {
         showErr(error.message);
         return;
       }
-      openMenu(colBtn, ctl, cols.filter((c) => !used.has(c.formula_name)), (c) => append(c.formula_name));
+      // Regression: an "Insert text" item per tokenized text column that is not in the formula yet.
+      const texts = kind !== "regression" ? [] : tokenized
+        .filter((x) => !new RegExp(`\\bssd\\(\\s*${x.formula_name}\\s*\\)`).test(input.value))
+        .map((x) => ({ ...x, text: true }));
+      openMenu(colBtn, ctl, [...texts, ...cols.filter((c) => !used.has(c.formula_name))],
+        (c) => append(c.text ? `ssd(${c.formula_name})` : c.formula_name));
     });
     tools.append(colBtn);
     if (kind === "regression") {
@@ -505,12 +563,15 @@ export async function openAnalysis(t, { error = null } = {}) {
     closeMenu();
     anchor.classList.add("pressed");
     const el = h("div", { class: "an-menu", role: "menu" },
-      items.map((c) => h("button", {
-        class: "an-menu-item", type: "button", role: "menuitem",
-        onclick: () => { closeMenu(); pick(c); },
-      },
-      h("span", {}, c.name, c.formula_name !== c.name ? [" → ", h("code", {}, c.formula_name)] : null),
-      h("span", { class: "an-menu-type" }, c.numeric ? "number" : "category"))));
+      items.map((c) => {
+        const term = c.text ? `ssd(${c.formula_name})` : c.formula_name;
+        return h("button", {
+          class: "an-menu-item", type: "button", role: "menuitem",
+          onclick: () => { closeMenu(); pick(c); },
+        },
+        h("span", {}, c.name, term !== c.name ? [" → ", h("code", {}, term)] : null),
+        h("span", { class: "an-menu-type" }, c.text ? "text" : c.numeric ? "number" : "category"));
+      }));
     if (!items.length) el.append(h("div", { class: "an-menu-empty" }, "Every column is in the formula."));
     el.style.left = `${anchor.offsetLeft}px`;
     el.style.top = `${anchor.offsetTop + anchor.offsetHeight + 2}px`;
@@ -684,11 +745,12 @@ export async function openAnalysis(t, { error = null } = {}) {
     infoEl = medianEl = medianBox = medianHint = groupsTable = groupsHint = null;
     ownInput = gradNote = rotateSeg = rotateHint = null;
     const kind = a.kind;
-    const items = [lab("Concept"), conceptCtl, split()];
+    const items = kind === "regression" ? [] : [lab("Text"), textCtl(kind)];
+    items.push(lab("Concept"), conceptCtl, split());
     if (kind === "multipls") items.push(lab("Outcomes"), multiOutcomes());
     else items.push(lab(kind === "groups" ? "Groups from" : "Outcome"), singleOutcome(kind));
     if (kind === "regression") items.push(lab("Family"), familyCtl());
-    if (usesFormula(kind)) items.push(lab("Covariates"), covariatesCtl(kind));
+    if (usesFormula(kind)) items.push(lab(kind === "regression" ? "Formula" : "Covariates"), covariatesCtl(kind));
     if (kind === "groups") items.push(lab("Groups"), groupsCtl());
     else items.push(split());
     if (kind === "regression") items.push(lab("PCA components"), pcaCtl());
@@ -718,17 +780,19 @@ export async function openAnalysis(t, { error = null } = {}) {
     const kind = a.kind;
     const outcomes = currentOutcomes();
     const formula = usesFormula(kind) ? a.formula[kind] : "";
+    const text = kind === "regression" ? null : a.text[kind];
+    const x = text ? textOf(t, text) : null;
     try {
       let splitOn = false;
-      if (kind === "groups" && outcomes.length) {
+      if (kind === "groups" && outcomes.length && x) {
         const col = colByName.get(outcomes[0]);
         if (col.numeric && a.medianSplit === null) {
-          const all = await t.python.call("groups", [col.name, false, concept(t)]);
+          const all = await t.python.call("groups", [col.name, false, text, concept(x)]);
           if (stale()) return;
           a.medianSplit = all.n_values > 5;
         }
         splitOn = col.numeric && a.medianSplit;
-        const res = await t.python.call("groups", [col.name, splitOn, concept(t)]);
+        const res = await t.python.call("groups", [col.name, splitOn, text, concept(x)]);
         if (stale()) return;
         groupsRes = res;
         showGroups(col, res, splitOn);
@@ -745,8 +809,10 @@ export async function openAnalysis(t, { error = null } = {}) {
       if (kind === "groups" && !outcomes.length) {
         showRows(null);
       } else {
-        const plan = await t.python.call("row_plan", [kind, outcomes, formula, concept(t), splitOn]);
+        const plan = await t.python.call("row_plan", [kind, outcomes, formula, text, concepts(t), splitOn]);
         if (stale()) return;
+        planRes = plan.problem === null ? plan : { ...plan, texts: [] };
+        showConcept();
         showRows(plan, splitOn);
       }
     } catch (error) {
@@ -776,19 +842,28 @@ export async function openAnalysis(t, { error = null } = {}) {
       rowsEl.replaceChildren(head, h("p", { class: "an-empty" }, "Pick a column to count the rows."));
       return;
     }
+    if (plan.problem !== null) {
+      rowsEl.replaceChildren(head, h("p", { class: "an-empty" }, plan.problem));
+      return;
+    }
     const kind = a.kind;
-    const lines = [["no_text", "No text (empty or 0 tokens)"]];
-    if (!t.fullDoc) lines.push(["no_lexicon", "No lexicon word"]);
-    lines.push(["missing_outcome",
+    // [count, label] per line
+    const lines = [];
+    for (const r of plan.texts) {
+      const where = plan.texts.length > 1 ? ` in ${r.column}` : "";
+      lines.push([r.no_text, `No text${where} (empty or 0 tokens)`]);
+      if (!textOf(t, r.column)?.fullDoc) lines.push([r.no_lexicon, `No lexicon word${where}`]);
+    }
+    lines.push([plan.missing_outcome,
       kind === "groups" ? "Missing group" : kind === "multipls" ? "Missing outcome (in any ticked column)" : "Missing outcome"]);
-    if (usesFormula(kind)) lines.push(["missing_covariate", "Missing covariate"]);
-    if (kind === "groups" && !splitOn) lines.push(["group_too_small", "Group too small"]);
+    if (usesFormula(kind)) lines.push([plan.missing_covariate, "Missing covariate"]);
+    if (kind === "groups" && !splitOn) lines.push([plan.group_too_small, "Group too small"]);
     const share = plan.total ? (100 * plan.kept) / plan.total : 0;
     rowsEl.replaceChildren(head,
       h("table", { class: "an-funnel" },
         h("tr", { class: "start" }, h("td", { class: "n" }, fmtInt(plan.total)), h("td", {}, "rows in the file")),
-        lines.map(([key, label]) =>
-          h("tr", { class: "out" }, h("td", { class: "n" }, `− ${fmtInt(plan[key])}`), h("td", {}, label))),
+        lines.map(([n, label]) =>
+          h("tr", { class: "out" }, h("td", { class: "n" }, `− ${fmtInt(n)}`), h("td", {}, label))),
         h("tr", { class: "kept" }, h("td", { class: "n" }, fmtInt(plan.kept)),
           h("td", {}, `of ${count(plan.total, "row")} in the analysis`))),
       h("div", { class: "an-bar" }, h("span", { style: { width: `${share}%` } })),
@@ -799,10 +874,15 @@ export async function openAnalysis(t, { error = null } = {}) {
   // null when Run can go; otherwise the reason ("" while the groups are still being counted).
   function blockReason() {
     const kind = a.kind;
-    if (!t.fullDoc && t.lexicon.length === 0) return "Add at least one lexicon word";
+    if (kind !== "regression" && !a.text[kind]) return "Tokenize a text column first";
     if (kind === "multipls") {
       if (a.ticked.length < 2) return "Tick two or more outcomes";
     } else if (!a.outcome[kind]) return "Pick an outcome";
+    if (!planRes) return "";
+    if (planRes.problem !== null) return planRes.problem;
+    const xs = usedTexts();
+    const empty = xs.find((x) => !x.fullDoc && !x.lexicon.length);
+    if (empty) return `Add at least one lexicon word${xs.length > 1 ? ` for ${empty.column}` : ""}`;
     if (kind === "groups") {
       if (!groupsRes) return "";
       if (groupsRes.groups.filter((g) => g.kept).length < 2) {
@@ -825,9 +905,11 @@ export async function openAnalysis(t, { error = null } = {}) {
     const kind = a.kind;
     const outcomes = currentOutcomes();
     const formula = usesFormula(kind) ? a.formula[kind].trim() : "";
+    const text = kind === "regression" ? null : a.text[kind];
+    const xs = usedTexts();
     const options = runOptions(a, d);
     modal.close();
-    runInTab(t, { kind, outcomes, formula, options });
+    runInTab(t, { kind, outcomes, formula, text, xs, options });
   }
 
   // ── The dialog ──
@@ -865,13 +947,14 @@ export async function openAnalysis(t, { error = null } = {}) {
 
 // A failure reopens the dialog with the error if the user is on the tab,
 // otherwise it goes to the tab's red bar; the choices stay in t.analysis.
-async function runInTab(t, { kind, outcomes, formula, options }) {
-  const how = howLine(t, kind, outcomes, formula);
+// xs: the text entries the run uses.
+async function runInTab(t, { kind, outcomes, formula, text, xs, options }) {
+  const how = howLine(xs, kind, outcomes, formula);
   let cancelled = false;
   let wait = null;
   const running = {
     heading: `Running ${TYPE_NAME[kind]}`,
-    steps: runSteps(t, kind, options, formula, outcomes.length),
+    steps: runSteps(xs, kind, options, formula, outcomes.length),
     cancel: {
       label: "Cancel run",
       note: "Cancel restarts Python; tokenizing runs again.",
@@ -913,14 +996,15 @@ async function runInTab(t, { kind, outcomes, formula, options }) {
       wait.set({ ...running, sentence: running.steps[0].sentence });
     }
     let at = 0;
-    const result = await t.python.call("run", [kind, outcomes, formula, concept(t), options], {
+    const pack = t.pack?.fullName ?? null;
+    const result = await t.python.call("run", [kind, outcomes, formula, text, concepts(t), options], {
       onProgress: (step) => {
         const i = RUN_STEPS[step];
         if (i !== undefined && i > at) { at = i; wait.step(i); }
       },
     });
     wait.close();
-    if (isOpen(t)) addResultTab(t, { html: result.html, analysis: TYPE_NAME[kind], how });
+    if (isOpen(t)) addResultTab(t, { html: result.html, analysis: TYPE_NAME[kind], how, gradients: result.gradients, pack });
   } catch (error) {
     if (cancelled) return;
     wait?.close();

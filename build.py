@@ -4,8 +4,8 @@
 
 - ssdiff: the newest SSDIFF_VERSION wheel from PyPI (pure Python).
 - plskit: the Pyodide wheel from plskit's GitHub release.
-- glmm: has no published Pyodide wheel yet; build it with `pyodide build`
-  (see README.md) and pass its path.
+- glmm (0.6.2 or later): has no published Pyodide wheel yet; build it with
+  `pyodide build` (see README.md) and pass its path.
 
 Writes site/wheels/manifest.json, which worker.js reads to find the files.
 """
@@ -20,7 +20,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-SSDIFF_VERSION = "3.3.*"
+SSDIFF_VERSION = "4.*"
 PLSKIT_VERSION = "0.7.1"
 PLSKIT_WHEEL = f"plskit-{PLSKIT_VERSION}-cp311-abi3-pyemscripten_2026_0_wasm32.whl"
 PLSKIT_URL = f"https://github.com/pawlenartowicz/plskit/releases/download/v{PLSKIT_VERSION}-py/{PLSKIT_WHEEL}"
@@ -37,6 +37,8 @@ def main() -> None:
     if "pyemscripten" not in args.glmm.name:
         sys.exit(f"{args.glmm.name} is not a Pyodide wheel (no 'pyemscripten' in its name)")
 
+    # Read before the folder goes: the glmm wheel may be the one in site/wheels/.
+    glmm = args.glmm.read_bytes()
     if WHEELS.exists():
         shutil.rmtree(WHEELS)
     WHEELS.mkdir(parents=True)
@@ -52,7 +54,7 @@ def main() -> None:
     with urllib.request.urlopen(PLSKIT_URL, timeout=60) as response, open(WHEELS / PLSKIT_WHEEL, "wb") as f:
         shutil.copyfileobj(response, f)
 
-    shutil.copy2(args.glmm, WHEELS / args.glmm.name)
+    (WHEELS / args.glmm.name).write_bytes(glmm)
 
     manifest = {"ssdiff": ssdiff, "plskit": PLSKIT_WHEEL, "glmm": args.glmm.name}
     (WHEELS / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
