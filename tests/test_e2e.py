@@ -13,6 +13,7 @@ import hashlib
 import http.server
 import json
 import threading
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -132,7 +133,7 @@ def _run(page, kind, setup, title):
 
 
 @pytest.mark.parametrize("browser_name", ["chromium", "firefox"])
-def test_app(browser_name, site_url, data_file):
+def test_app(browser_name, site_url, data_file, tmp_path):
     with playwright.sync_playwright() as p:
         browser = getattr(p, browser_name).launch()
         context = browser.new_context()
@@ -175,6 +176,15 @@ def test_app(browser_name, site_url, data_file):
         saved = Path(download.value.path()).read_text(encoding="utf-8")
         assert '"kind": "pls"' in saved
         assert "data-embedded" not in saved.split("<head>", 1)[0]
+        page.get_by_role("button", name="Export report ▾").click()
+        with page.expect_download() as download:
+            page.get_by_role("menuitem", name=".docx").click()
+        assert download.value.suggested_filename == "ssd_report.docx"
+        docx_path = tmp_path / "ssd_report.docx"
+        download.value.save_as(docx_path)
+        with zipfile.ZipFile(docx_path) as z:
+            document = z.read("word/document.xml").decode("utf-8")
+        assert report.locator("h1").inner_text() in document and "<w:tbl>" in document
         _group(page, 0).locator(".tab.data .tab-main").click()
 
         # Lexicon mode from here on
@@ -285,3 +295,7 @@ def test_app(browser_name, site_url, data_file):
 
         assert errors == []
         browser.close()
+
+    # Last, so a missing python-docx skips only this check.
+    docx = pytest.importorskip("docx")
+    docx.Document(docx_path)
