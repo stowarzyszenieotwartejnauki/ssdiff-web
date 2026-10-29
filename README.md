@@ -10,23 +10,14 @@ packs from the hosts in `ssdiff.wordpack.fetch.HOSTS`.
 ## Build
 
 ```bash
-python build.py --glmm <glmm-*-pyemscripten_2026_0_wasm32.whl>
+python build.py
 ```
 
-This fills `site/wheels/` (not committed) with `ssdiff` from PyPI, `plskit`
-from its GitHub release, and the given `glmm` wheel (0.6.2 or later). `glmm`
-has no published Pyodide wheel; build it with `pyodide-build` 0.39.1 (Python 3.14.2, Rust
-1.93.0 with the `wasm32-unknown-emscripten` target):
-
-```bash
-python3.14 -m venv pyodide-venv
-pyodide-venv/bin/pip install pyodide-build==0.39.1
-pyodide-venv/bin/pyodide xbuildenv install 314.0.7
-pyodide-venv/bin/pyodide xbuildenv install-emscripten   # prints the emsdk_env.sh path
-source <that emsdk_env.sh>
-export RUSTUP_TOOLCHAIN=1.93.0
-cd <glmm repository>/python && <path>/pyodide-venv/bin/pyodide build -o <out dir>
-```
+This fills `site/wheels/` (not committed) with `ssdiff` from PyPI and the
+`plskit` and `glmm` Pyodide wheels from their GitHub releases. The ssdiff
+version is the one `parity/parity.toml` pins; plskit and glmm are the versions
+that ssdiff resolved natively when the goldens were made
+(`tests/goldens/versions.json`).
 
 The wheels are tied to Pyodide's platform tag (`pyemscripten_2026_0`). A
 Pyodide release with another tag needs new `plskit` and `glmm` wheels and a
@@ -43,12 +34,26 @@ To deploy, upload `site/` to any static host after running `build.py`.
 ## Tests
 
 ```bash
-python -m venv venv && venv/bin/pip install "ssdiff==4.*" -r requirements-dev.txt
+python -m venv venv && venv/bin/pip install "ssdiff==<parity.toml's ssdiff>" -r requirements-dev.txt
 venv/bin/playwright install chromium firefox
 venv/bin/python -m pytest tests -v
 ```
 
-`tests/test_e2e.py` needs `site/wheels/` and network access to jsDelivr.
+`tests/test_e2e.py` needs `site/wheels/` and network access to jsDelivr. It
+also runs one golden case in the browser and compares it with `tests/goldens/`.
+
+## Parity
+
+```bash
+venv/bin/python parity/run.py
+```
+
+Installs the pinned ssdiff into `~/.cache/ssdiff-parity/web-ssdiff-<version>/`,
+writes with it the goldens (test pack) and `parity/out/` (real pack, not
+committed), checks `tests/fixtures/test.wordpack` against the published test
+pack, runs `build.py`, and runs the same requests in the browser on the real
+pack. A changed file under `tests/goldens/` afterwards means Python's results
+moved.
 
 ## License
 

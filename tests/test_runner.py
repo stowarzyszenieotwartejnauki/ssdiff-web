@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "tests" / "fixtures" / "fixture.wordpack"
+PACK = ROOT / "tests" / "fixtures" / "test.wordpack"
 
 N = 200
 EMPTY_TEXT = [3, 50, 97, 140, 199]
@@ -60,7 +60,7 @@ def table(runner, tmp_path_factory):
     assert loaded["n_rows"] == N and all(len(c) == N for c in loaded["cells"]) and loaded["notes"] == []
     assert runner.check_text("response") == {"empty": EMPTY_TEXT}
     assert runner.check_text("note") == {"empty": []}
-    assert runner.open_pack(str(PACK)) == {"full_name": "en-fixture-1"}
+    assert runner.open_pack(str(PACK)) == {"full_name": "test-1"}
     tokens = runner.tokenize("response")
     assert len(tokens["tokens"]) == N
     assert tokens["no_tokens"] == EMPTY_TEXT

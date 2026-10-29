@@ -1,6 +1,7 @@
 """The whole app in a headless browser: load a CSV, download and open a pack, tokenize, run each analysis;
 a second text column, a regression on both texts with an interaction, and a contrast of two of its gradients;
 then a second data tab with its own worker, a run in it while the first tab is used, and closing the first.
+Last, the golden PLS case run in a worker against tests/goldens/.
 
 The wordpack host is replaced by the fixture pack (48 words), served
 under the English pack's name. Pyodide itself comes from jsDelivr, so this
@@ -8,11 +9,9 @@ test needs the network.
 """
 
 import csv
-import functools
 import hashlib
-import http.server
 import json
-import threading
+import sys
 import zipfile
 from pathlib import Path
 
@@ -23,7 +22,10 @@ playwright = pytest.importorskip("playwright.sync_api")
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "site"
-PACK = ROOT / "tests" / "fixtures" / "fixture.wordpack"
+PACK = ROOT / "tests" / "fixtures" / "test.wordpack"
+GOLDENS = ROOT / "tests" / "goldens"
+sys.path.insert(0, str(ROOT / "parity"))
+import cases  # noqa: E402
 HOST = "https://resources.s-on.pl/wordpacks"
 WORDS = ["dog", "dogs", "cat", "blue", "green", "people", "like", "swim", "duck", "never", "happens", "they"]
 SLOW = 180_000  # ms: the first Python start downloads Pyodide
@@ -36,17 +38,18 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-class _Quiet(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    survey = tmp_path_factory.mktemp("golden") / "survey.csv"
+    cases.survey_csv(survey, cases.GOLDEN_WORDS)
+    server = cases.serve(SITE, {"survey.csv": survey, "pack.wordpack": PACK})
+    yield server
+    server.shutdown()
 
 
 @pytest.fixture(scope="module")
-def site_url():
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=SITE))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_port}/index.html"
-    server.shutdown()
+def site_url(server):
+    return f"http://127.0.0.1:{server.server_port}/index.html"
 
 
 @pytest.fixture(scope="module")
@@ -299,3 +302,13 @@ def test_app(browser_name, site_url, data_file, tmp_path):
     # Last, so a missing python-docx skips only this check.
     docx = pytest.importorskip("docx")
     docx.Document(docx_path)
+
+
+def test_browser_matches_the_goldens(server):
+    (case,) = [c for c in cases.GOLDEN if c["name"] == "pls"]
+    expected = json.loads((GOLDENS / "pls.json").read_text(encoding="utf-8"))
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch()
+        got = cases.play(cases.browser(browser.new_page(), server, ["survey.csv", "pack.wordpack"]), [case])["pls"]
+        browser.close()
+    assert cases.compare(expected, got) == []
