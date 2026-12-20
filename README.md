@@ -31,6 +31,32 @@ python -m http.server -d site 8000
 
 To deploy, upload `site/` to any static host after running `build.py`.
 
+## Cloudflare releases
+
+Production at https://ssdiff.com is deployed by `.github/workflows/deploy.yml`
+when a tag matching `v*` is pushed. The workflow builds and runs the Chromium
+and Python tests before uploading the tagged commit to the existing
+`ssdiff-web` Cloudflare Pages project.
+
+```bash
+git switch main
+git pull --ff-only
+git tag v1.0.0  # choose a new version for each release
+git push origin v1.0.0
+```
+
+Cloudflare's automatic production deployments from `main` must be disabled;
+branch previews can remain enabled. The deploy command explicitly uses
+`--branch=main` to publish a tag to the production environment.
+
+The repository's GitHub Actions secrets must contain `CLOUDFLARE_API_TOKEN`
+(with Cloudflare Pages Edit access) and `CLOUDFLARE_ACCOUNT_ID`. Rotate the
+token before it expires. Never commit these credentials.
+
+For an end-to-end deployment check without releasing, run the **deploy**
+workflow manually from GitHub Actions. Manual runs always deploy to the
+`release-check` preview, even when a tag is selected.
+
 ## Tests
 
 ```bash
